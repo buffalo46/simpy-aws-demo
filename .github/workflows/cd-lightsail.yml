@@ -1,7 +1,8 @@
 name: CD-Lightsail
 
 # Deploys main to the Lightsail instance (Pattern 2) after CI passes,
-# or by hand from the Actions tab. The EC2 pattern lives in cd.yml.
+# or by hand from the Actions tab. The automatic run is skipped while there is no
+# instance (no LIGHTSAIL_HOST variable). The EC2 pattern lives in cd.yml.
 on:
   workflow_run:
     workflows: [CI]
@@ -22,7 +23,9 @@ env:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && vars.LIGHTSAIL_HOST != '')
     runs-on: ubuntu-latest
     env:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -56,9 +59,12 @@ jobs:
           IMAGE: ${{ steps.image.outputs.image }}
           SITE_NAME: ${{ vars.LIGHTSAIL_SITE_NAME }}
           AUTH_HASH: ${{ secrets.LIGHTSAIL_AUTH_HASH }}
+          # Short-lived token (expires with this job) so the server can pull a private GHCR image.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           host: ${{ vars.LIGHTSAIL_HOST }}
           username: ubuntu
           key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
-          envs: IMAGE,SITE_NAME,AUTH_HASH
+          envs: IMAGE,SITE_NAME,AUTH_HASH,GHCR_USER,GHCR_TOKEN
           script: bash /tmp/lightsail/remote-deploy.sh

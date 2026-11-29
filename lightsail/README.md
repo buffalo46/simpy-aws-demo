@@ -1,73 +1,77 @@
 # Pattern 2: Lightsail (primary)
 
-The same app on one Lightsail instance instead of EC2. Same shape — Docker Compose
-with caddy (HTTPS + password login), web, redis, worker — but simpler and cheaper:
-no CloudFormation, no IAM roles, no SSM, no ECR. The image goes to GHCR (free for a
-public repo) and deploys over SSH.
+The same Docker Compose stack as Pattern 1 (caddy, web, redis, worker) on one Lightsail
+instance. Simpler and cheaper: no CloudFormation, IAM roles, SSM or ECR. The image goes to
+GHCR and CD deploys over SSH.
+
+Good fit for a few users and short runs: Lightsail plans run at full CPU in bursts and slow
+down only if the CPU stays busy for long stretches.
 
 ## Cost
 
-| | |
+| Item | Cost / month |
 | --- | --- |
-| Lightsail instance, small_3_0 ($20/mo) | 2 vCPU, 4 GB RAM, 80 GB SSD, 4 TB transfer, static IP included |
-| Lightsail instance, micro_3_0 ($10/mo) | 1 vCPU, 2 GB RAM, 60 GB SSD, 3 TB transfer, static IP included |
-| GHCR | $0 (public repo) |
-| GitHub Actions | $0 (public repo) |
-| Snapshots (backup, optional) | ~$0.05/GB/month |
-| **Total while up** | **$10–$20/month** |
+| Instance, cheapest 2 GB Linux plan (static IP and 3 TB+ transfer included) | about $12 (`setup.sh` prints the exact price) |
+| Daily automatic snapshots (last 7 kept, only changed blocks billed) | about $0.05 per GB stored |
+| GHCR and GitHub Actions (public repo) | $0 |
 
-Deleting the instance brings the cost to $0. Data (scenarios, layouts, results) lives
-on the instance disk: deleting the instance deletes it, so take a snapshot first.
-
-## How it differs from Pattern 1 (EC2)
-
-| | Pattern 1: EC2 | Pattern 2: Lightsail |
-| --- | --- | --- |
-| Provisioning | CloudFormation (`infra/`) | `lightsail/setup.sh` (Lightsail API) |
-| Image registry | ECR | GHCR |
-| Deploy | SSM Run Command | SSH (`cd-lightsail.yml`) |
-| Login password hash | SSM Parameter Store | GitHub secret `LIGHTSAIL_AUTH_HASH` |
-| Admin shell | SSM Session Manager | SSH (port 22, your IP only) |
-| Cost while up | ~$21/month | $10–$20/month |
+`bash lightsail/down.sh` deletes everything, which brings the cost to $0 (apart from any
+manual snapshot you choose to keep).
 
 ## Bring it up
 
-Needs: `aws` CLI logged in (`aws login --profile demo`), `gh` logged in as the repo owner,
-and a Lightsail SSH key pair named `simpy-aws-demo` in the account (Lightsail console >
-Account > SSH Keys; download the private key).
+Before the first run:
+
+1. `aws login --profile demo`, and `gh` logged in as the repo owner.
+2. In the Lightsail console (Account > SSH Keys), create a key pair named `simpy-aws-demo`
+   and save the private key as `~/.ssh/simpy-aws-demo.pem`.
+
+Then:
 
 ```bash
-bash lightsail/setup.sh            # $20 plan (small_3_0); or: bash lightsail/setup.sh micro_3_0
+bash lightsail/setup.sh      # or pass a plan: bash lightsail/setup.sh medium_3_0
 ```
 
-`setup.sh` creates the instance (Ubuntu 24.04, Docker installed on first boot),
-attaches a static IP, opens ports 80/443, restricts SSH to your current IP, waits for
-SSH, and sets the repo variables `LIGHTSAIL_HOST` and `LIGHTSAIL_SITE_NAME`
-(`<ip>.sslip.io`). Then set two secrets (repo > Settings > Secrets and variables >
-Actions):
+`setup.sh` creates the instance (Ubuntu 24.04, Docker installed on first boot, daily
+snapshots on), attaches a static IP, opens ports 80, 443 and 22, waits for Docker, and sets
+the repo variables `LIGHTSAIL_HOST` and `LIGHTSAIL_SITE_NAME` (`<ip>.sslip.io`).
 
-- `LIGHTSAIL_SSH_KEY`: the private key matching the Lightsail key pair (the `.pem` contents).
-- `LIGHTSAIL_AUTH_HASH`: bcrypt hash of the site password:
-  `python -m uv run --with bcrypt python -c "import bcrypt,getpass;print(bcrypt.hashpw(getpass.getpass().encode(),bcrypt.gensalt()).decode())"`
+Once per repo, set two secrets:
 
-Then deploy: `gh workflow run CD-Lightsail --ref main` (or push to main and let CI
-trigger it). Site: `https://<ip>.sslip.io`, user `demo`.
+```bash
+gh secret set LIGHTSAIL_SSH_KEY < ~/.ssh/simpy-aws-demo.pem
+python -m uv run --with bcrypt python -c "import bcrypt,getpass;print(bcrypt.hashpw(getpass.getpass().encode(),bcrypt.gensalt()).decode())"
+gh secret set LIGHTSAIL_AUTH_HASH   # paste the hash printed above
+```
+
+Deploy: `gh workflow run CD-Lightsail --ref main` (after that, every merge to main deploys).
+Site: `https://<ip>.sslip.io`, user `demo`.
 
 ## Take it down
 
 ```bash
-aws lightsail delete-instance --instance-name simpy-aws-demo --profile demo --region us-east-1
-aws lightsail release-static-ip --static-ip-name simpy-aws-demo-ip --profile demo --region us-east-1
+bash lightsail/down.sh   # asks to confirm, offers a snapshot, deletes instance + static IP
 ```
 
-Take a snapshot first if the data matters:
-`aws lightsail create-instance-snapshot --instance-name simpy-aws-demo --instance-snapshot-name simpy-aws-demo-<date> --profile demo --region us-east-1`.
+Data lives on the instance disk, so take the snapshot if the results matter. A new
+instance gets a new IP and site name.
+
+## Security notes
+
+- **SSH (22) is open to all IPs**, because GitHub's runners deploy from changing addresses.
+  Login is by key only: `user-data.sh` turns off passwords and root login.
+- **The SSH private key is stored as a GitHub secret** (long-lived). Pattern 1 avoids this
+  with OIDC; that is the trade for Lightsail's simplicity. Rotate it by making a new key
+  pair and updating the secret.
+- **The GHCR image can stay private.** Each deploy logs the server in with the job's
+  short-lived `GITHUB_TOKEN` and logs out afterwards.
 
 ## Files
 
 | Path | What it is |
 | --- | --- |
-| `lightsail/setup.sh` | Create the instance, static IP, firewall; set repo variables |
-| `lightsail/user-data.sh` | First-boot script: install Docker, prepare `/opt/app` |
+| `lightsail/setup.sh` | Create the instance, static IP, firewall, snapshots; set repo variables |
+| `lightsail/down.sh` | Optional snapshot, then delete instance and static IP; clear repo variables |
+| `lightsail/user-data.sh` | First boot: SSH hardening, Docker, `/opt/app` |
 | `lightsail/remote-deploy.sh` | Runs on the instance over SSH: pull image, write `.env`, `docker compose up -d` |
-| `.github/workflows/cd-lightsail.yml` | CD: build, push to GHCR, deploy over SSH |
+| `.github/workflows/cd-lightsail.yml` | CD: build, push to GHCR, deploy over SSH (skipped while no instance) |

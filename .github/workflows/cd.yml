@@ -1,6 +1,7 @@
 name: CD
 
-# Deploys main after CI passes, or by hand from the Actions tab.
+# Deploys main to EC2 (Pattern 1) after CI passes, or by hand from the Actions tab.
+# The automatic run is skipped while the stack is down (no INSTANCE_ID variable).
 on:
   workflow_run:
     workflows: [CI]
@@ -22,7 +23,9 @@ env:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && vars.INSTANCE_ID != '')
     runs-on: ubuntu-latest
     env:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}

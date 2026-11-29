@@ -1,8 +1,12 @@
 #!/bin/bash
 # Runs on the Lightsail instance through SSH (sent by .github/workflows/cd-lightsail.yml).
-# The workflow puts IMAGE, SITE_NAME and AUTH_HASH in front of this script.
+# The workflow passes IMAGE, SITE_NAME, AUTH_HASH, GHCR_USER and GHCR_TOKEN.
 set -euo pipefail
 cd /opt/app
+
+# Log in to GHCR with the job's short-lived token; log out at the end so nothing stays on disk.
+echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
+trap 'docker logout ghcr.io >/dev/null' EXIT
 
 docker pull "$IMAGE"
 
