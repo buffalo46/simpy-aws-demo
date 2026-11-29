@@ -1,0 +1,64 @@
+name: CD-Lightsail
+
+# Deploys main to the Lightsail instance (Pattern 2) after CI passes,
+# or by hand from the Actions tab. The EC2 pattern lives in cd.yml.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write # push the image to GHCR
+
+concurrency:
+  group: deploy-lightsail
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: ghcr.io/buffalo46/simpy-aws-demo
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Build and push image to GHCR
+        id: image
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:${{ env.SHA }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Copy deploy script to Lightsail
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ vars.LIGHTSAIL_HOST }}
+          username: ubuntu
+          key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          source: "lightsail/remote-deploy.sh"
+          target: "/tmp"
+
+      - name: Deploy to Lightsail over SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          SITE_NAME: ${{ vars.LIGHTSAIL_SITE_NAME }}
+          AUTH_HASH: ${{ secrets.LIGHTSAIL_AUTH_HASH }}
+        with:
+          host: ${{ vars.LIGHTSAIL_HOST }}
+          username: ubuntu
+          key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          envs: IMAGE,SITE_NAME,AUTH_HASH
+          script: bash /tmp/lightsail/remote-deploy.sh

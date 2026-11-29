@@ -4,19 +4,35 @@ A small SimPy web app hosted on AWS with CI/CD. It simulates a made-up productio
 
 The app is a Flask web page plus a Redis job queue (RQ) and a separate worker that runs the simulation, so long runs never block the page.
 
+## Hosting: two patterns
+
+The same app, two ways to host it on AWS. **Pattern 2 (Lightsail) is the primary one** —
+simpler and cheaper; Pattern 1 (EC2) is the alternative.
+
+| | Pattern 1: EC2 | Pattern 2: Lightsail (primary) |
+| --- | --- | --- |
+| Server | EC2 t3.small + EBS + Elastic IP | Lightsail instance ($10–$20/mo, static IP included) |
+| Provisioning | CloudFormation (`infra/`) | `lightsail/setup.sh` |
+| Image registry | ECR | GHCR (free for a public repo) |
+| Deploy | SSM Run Command | SSH |
+| Password hash | SSM Parameter Store | GitHub secret |
+| Cost while up | ~$21/month | $10–$20/month |
+
+Pattern 2 details: [`lightsail/README.md`](lightsail/README.md). Pattern 1 details below.
+
 ## Architecture
 
 ![Architecture diagram](docs/architecture.svg)
 
 **Running a simulation**
 
-1. A viewer opens `https://<ip>.sslip.io`. The security group only lets in port 443 from allowed IPs.
+1. A viewer opens `https://<ip>.sslip.io`. The firewall only lets in port 443 (and 80 for the certificate check).
 2. Caddy handles HTTPS, asks for a password and passes the request to the Flask web app.
 3. Pressing Run puts a job on the Redis queue.
 4. The worker takes the job, runs the SimPy model and saves the results to Redis for the page to show.
 5. Let's Encrypt checks the site over port 80, and Caddy gets and renews the certificate on its own.
 
-**Shipping a change**
+**Shipping a change (Pattern 1: EC2)**
 
 6. Every push runs CI on GitHub Actions (ruff + pytest).
 7. When CI passes on main, the CD workflow gets a one-hour AWS login from the deploy role through OIDC. No AWS keys are stored anywhere, and only this repo's main branch can use the role.
@@ -26,7 +42,11 @@ The app is a Flask web page plus a Redis job queue (RQ) and a separate worker th
 
 To redeploy without a code change: `gh workflow run CD`.
 
-## AWS services and cost
+**Shipping a change (Pattern 2: Lightsail)** — same steps 6–8, except the image goes to GHCR
+and CD deploys over SSH (`.github/workflows/cd-lightsail.yml`). To redeploy without a code
+change: `gh workflow run CD-Lightsail`.
+
+## AWS services and cost (Pattern 1: EC2)
 
 All AWS resources are in one CloudFormation template, [`infra/stack.yml`](infra/stack.yml), in us-east-1.
 
@@ -64,10 +84,11 @@ Costs are us-east-1 on-demand list prices for a server running all month (730 ho
 | `tests/` | pytest tests (Redis faked with fakeredis) |
 | `Dockerfile` | One image for both the web app (gunicorn) and the worker |
 | `deploy/compose.yml`, `deploy/Caddyfile` | What runs on the server: caddy, web, worker, redis |
-| `deploy/remote-deploy.sh` | Deploy script the CD workflow runs on the server through SSM |
-| `infra/stack.yml` | CloudFormation template for every AWS resource |
-| `infra/up.sh`, `infra/down.sh` | Bring the whole thing up or take it down |
-| `.github/workflows/ci.yml`, `cd.yml` | CI (ruff, pytest) and CD (build, push, deploy) |
+| `deploy/remote-deploy.sh` | Deploy script the CD workflow runs on the EC2 server through SSM |
+| `infra/stack.yml` | CloudFormation template for every AWS resource (Pattern 1) |
+| `infra/up.sh`, `infra/down.sh` | Bring the EC2 stack up or take it down |
+| `lightsail/setup.sh`, `lightsail/user-data.sh`, `lightsail/remote-deploy.sh` | Bring the Lightsail instance up and deploy to it (Pattern 2) |
+| `.github/workflows/ci.yml`, `cd.yml`, `cd-lightsail.yml` | CI (ruff, pytest) and CD for EC2 / Lightsail |
 
 ## Run locally
 
@@ -81,6 +102,14 @@ uv run ruff check
 ```
 
 ## Bring it up and take it down
+
+**Pattern 2 (Lightsail, primary):** see [`lightsail/README.md`](lightsail/README.md).
+
+```sh
+bash lightsail/setup.sh   # create the instance, set GitHub variables; then set the two secrets and run CD-Lightsail
+```
+
+**Pattern 1 (EC2):**
 
 ```sh
 bash infra/up.sh     # create or update the stack, set GitHub variables, deploy; prints the site address
